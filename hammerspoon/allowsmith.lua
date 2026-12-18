@@ -1,0 +1,757 @@
+-- ============================================================================
+-- Allowsmith (Muse Auto Approver) for Hammerspoon
+-- Automatically clicks HITL approval prompts ("Allow for this task",
+-- "Allow once", "Allow") in Meta Muse via macOS Accessibility (AXPress)
+-- without moving your mouse cursor.
+-- ============================================================================
+
+local CONFIG = {
+    -- Priority order for approval buttons (first match wins)
+    buttonPriority = {
+        "Allow for this task",
+        "Allow once",
+        "Allow",
+    },
+
+    -- Only Meta Muse (bundle) — not Cursor "Muse Accept" helpers
+    targetBundleIDs = {
+        "com.meta.endo",
+    },
+    targetAppNames = {
+        "Muse",
+        "Meta Muse",
+    },
+    matchSubstrings = false,
+
+    -- Polling & debounce
+    pollIntervalSeconds = 0.35,
+    cooldownSeconds     = 0.8,
+    maxTraversalDepth   = 18,
+    maxNodesPerWindow   = 1200,
+
+    -- Safety: Keyword filtering against surrounding dialog text (case-insensitive)
+    -- If ANY blocklist word appears in the dialog/window text, auto-click is skipped.
+    blocklist = {
+        "Delete",
+        "Purchase",
+        "Send",
+        "Remove",
+        "Format",
+        "Erase",
+    },
+
+    -- Optional allowlist: if non-empty, AT LEAST ONE keyword must appear in the
+    -- dialog/window text for auto-click to proceed. Leave {} to allow all non-blocked.
+    allowlist = {},
+
+    -- Global toggle hotkey: Cmd + Alt + Shift + M
+    hotkeyMods = { "cmd", "alt", "shift" },
+    hotkeyKey  = "M",
+
+    -- Start active on Hammerspoon launch/reload
+    enabledOnStart = true,
+
+    -- Show a brief alert when a button is auto-clicked
+    notifyOnClickDefault = true,
+
+    -- Category defaults (both on = current behavior)
+    computerUseDefault = true,
+    otherApprovalsDefault = true,
+
+    -- Phrases that mark a prompt as computer-use / computer-control
+    computerUseKeywords = {
+        "computer use",
+        "computer-use",
+        "computer control",
+        "computer-control",
+        "control your computer",
+        "control your mac",
+        "use your computer",
+        "your computer",
+        "screen control",
+        "desktop control",
+        "take control",
+        "interact with your computer",
+        "control the computer",
+        "using your computer",
+        "access your computer",
+    },
+
+    -- Persist menu toggles here (created on first change)
+    prefsPath = hs.configdir .. "/allowsmith.json",
+    -- Legacy prefs from pre-Allowsmith installs
+    legacyPrefsPath = hs.configdir .. "/muse_auto_approver.json",
+}
+
+-- ============================================================================
+-- Internal State
+-- ============================================================================
+
+local state = {
+    enabled       = CONFIG.enabledOnStart,
+    notifyOnClick = CONFIG.notifyOnClickDefault,
+    computerUse   = CONFIG.computerUseDefault,
+    otherApprovals = CONFIG.otherApprovalsDefault,
+    -- Per-label enable flags (menu toggles)
+    enabledButtons = {},
+    lastClickTime = 0,
+    pollTimer     = nil,
+    appWatcher    = nil,
+    menubar       = nil,
+}
+
+for _, label in ipairs(CONFIG.buttonPriority) do
+    state.enabledButtons[label] = true
+end
+
+-- ============================================================================
+-- Helpers
+-- ============================================================================
+
+local function isTargetApp(app)
+    if not app then return false end
+    local bundle = app:bundleID() or ""
+    for _, bid in ipairs(CONFIG.targetBundleIDs or {}) do
+        if bundle == bid then
+            return true
+        end
+    end
+    -- Muse WebKit helpers share the Muse.app path but may have empty/different bundles
+    local okPath, path = pcall(function() return app:path() end)
+    path = (okPath and path) or ""
+    if type(path) == "string" and (path:find("/Applications/Muse.app/", 1, true) or path == "/Applications/Muse.app") then
+        return true
+    end
+    local name = app:name() or ""
+    for _, target in ipairs(CONFIG.targetAppNames) do
+        if CONFIG.matchSubstrings then
+            if string.find(name:lower(), target:lower(), 1, true) then
+                return true
+            end
+        else
+            if name == target then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function getTargetApps()
+    local matches = {}
+    for _, app in ipairs(hs.application.runningApplications()) do
+        if isTargetApp(app) then
+            table.insert(matches, app)
+        end
+    end
+    return matches
+end
+
+local function isAnyTargetAppRunning()
+    return #getTargetApps() > 0
+end
+
+local function safeAttr(elem, attr)
+    local ok, val = pcall(function() return elem:attributeValue(attr) end)
+    if ok then return val end
+    return nil
+end
+
+local function normalizeLabel(s)
+    if type(s) ~= "string" then return "" end
+    return (s:gsub("%s+", " "):match("^%s*(.-)%s*$") or "")
+end
+
+local function getPriorityIndex(...)
+    for idx, label in ipairs(CONFIG.buttonPriority) do
+        if state.enabledButtons[label] ~= false then
+            for i = 1, select("#", ...) do
+                local candidate = normalizeLabel(select(i, ...))
+                if candidate == label then
+                    return idx, label
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function loadPrefs()
+    local f = io.open(CONFIG.prefsPath, "r")
+    if not f and CONFIG.legacyPrefsPath then
+        f = io.open(CONFIG.legacyPrefsPath, "r")
+    end
+    if not f then return end
+    local body = f:read("*a")
+    f:close()
+    if not body or body == "" then return end
+    local ok, data = pcall(hs.json.decode, body)
+    if not ok or type(data) ~= "table" then return end
+    if type(data.enabled) == "boolean" then state.enabled = data.enabled end
+    if type(data.notifyOnClick) == "boolean" then state.notifyOnClick = data.notifyOnClick end
+    if type(data.computerUse) == "boolean" then state.computerUse = data.computerUse end
+    if type(data.otherApprovals) == "boolean" then state.otherApprovals = data.otherApprovals end
+    if type(data.enabledButtons) == "table" then
+        for _, label in ipairs(CONFIG.buttonPriority) do
+            if type(data.enabledButtons[label]) == "boolean" then
+                state.enabledButtons[label] = data.enabledButtons[label]
+            end
+        end
+    end
+end
+
+local function savePrefs()
+    local payload = {
+        enabled = state.enabled,
+        notifyOnClick = state.notifyOnClick,
+        computerUse = state.computerUse,
+        otherApprovals = state.otherApprovals,
+        enabledButtons = state.enabledButtons,
+    }
+    local ok, encoded = pcall(hs.json.encode, payload, true)
+    if not ok or not encoded then return end
+    local f = io.open(CONFIG.prefsPath, "w")
+    if not f then return end
+    f:write(encoded)
+    f:close()
+end
+
+-- Collect visible label text from a button and its immediate children
+local function buttonLabels(elem)
+    local labels = {}
+    local function add(v)
+        v = normalizeLabel(v)
+        if v ~= "" then table.insert(labels, v) end
+    end
+    add(safeAttr(elem, "AXTitle"))
+    add(safeAttr(elem, "AXDescription"))
+    add(safeAttr(elem, "AXValue"))
+    add(safeAttr(elem, "AXLabel"))
+    local children = safeAttr(elem, "AXChildren")
+    if type(children) == "table" then
+        for _, child in ipairs(children) do
+            local role = safeAttr(child, "AXRole")
+            if role == "AXStaticText" or role == "AXHeading" then
+                add(safeAttr(child, "AXValue"))
+                add(safeAttr(child, "AXTitle"))
+                add(safeAttr(child, "AXDescription"))
+            end
+        end
+    end
+    return labels
+end
+
+local function containsWholeWord(haystack, needle)
+    if needle == "" then return false end
+    local lower = haystack:lower()
+    local n = needle:lower()
+    local pos = 1
+    while true do
+        local found = string.find(lower, n, pos, true)
+        if not found then return false end
+        local before = found == 1 and "" or lower:sub(found - 1, found - 1)
+        local afterIdx = found + #n
+        local after = afterIdx > #lower and "" or lower:sub(afterIdx, afterIdx)
+        local boundaryBefore = before == "" or not before:match("[%w]")
+        local boundaryAfter = after == "" or not after:match("[%w]")
+        if boundaryBefore and boundaryAfter then
+            return true
+        end
+        pos = found + 1
+    end
+end
+
+local function textPassesFilters(combinedText)
+    for _, blocked in ipairs(CONFIG.blocklist) do
+        if blocked ~= "" and containsWholeWord(combinedText, blocked) then
+            return false, "blocked by keyword: " .. blocked
+        end
+    end
+
+    if #CONFIG.allowlist > 0 then
+        local matched = false
+        for _, allowed in ipairs(CONFIG.allowlist) do
+            if allowed ~= "" and containsWholeWord(combinedText, allowed) then
+                matched = true
+                break
+            end
+        end
+        if not matched then
+            return false, "no allowlist keyword matched"
+        end
+    end
+
+    return true, nil
+end
+
+local function collectText(rootElem, maxNodes, maxDepth)
+    local chunks = {}
+    local queue = { { elem = rootElem, depth = 0 } }
+    local head = 1
+    local visited = 0
+    while head <= #queue and visited < maxNodes do
+        local current = queue[head]
+        head = head + 1
+        visited = visited + 1
+        local role = safeAttr(current.elem, "AXRole")
+        if role == "AXStaticText" or role == "AXTextArea" or role == "AXHeading" then
+            for _, attr in ipairs({ "AXValue", "AXTitle", "AXDescription" }) do
+                local v = safeAttr(current.elem, attr)
+                if type(v) == "string" and v ~= "" then
+                    table.insert(chunks, v)
+                end
+            end
+        end
+        if current.depth < maxDepth then
+            local children = safeAttr(current.elem, "AXChildren")
+            if type(children) == "table" then
+                for _, child in ipairs(children) do
+                    table.insert(queue, { elem = child, depth = current.depth + 1 })
+                end
+            end
+        end
+    end
+    return table.concat(chunks, " ")
+end
+
+-- Local dialog text only: button labels + nearby parent/sibling captions.
+-- Caps length and skips huge scroll/chat blobs so history never pollutes filters.
+local function localDialogText(buttonElem)
+    local chunks = {}
+    local total = 0
+    local function add(v)
+        if type(v) ~= "string" or v == "" or #v > 400 then return end
+        if total + #v > 1200 then return end
+        table.insert(chunks, v)
+        total = total + #v
+    end
+
+    for _, lab in ipairs(buttonLabels(buttonElem)) do
+        add(lab)
+    end
+
+    local node = buttonElem
+    for _ = 1, 6 do
+        local parent = safeAttr(node, "AXParent")
+        if not parent then break end
+        local role = safeAttr(parent, "AXRole") or ""
+        if role == "AXWindow" or role == "AXApplication" then
+            break
+        end
+        if role == "AXSheet" or role == "AXDialog" or role == "AXPopover" then
+            local sheetText = collectText(parent, 80, 4)
+            if #sheetText > 0 then
+                return sheetText:sub(1, 1200)
+            end
+        end
+        -- Skip deep scroll areas (chat history) — only take direct short children
+        if role ~= "AXScrollArea" then
+            local siblings = safeAttr(parent, "AXChildren") or {}
+            for _, sib in ipairs(siblings) do
+                local srole = safeAttr(sib, "AXRole")
+                if srole == "AXStaticText" or srole == "AXHeading" then
+                    add(safeAttr(sib, "AXValue"))
+                    add(safeAttr(sib, "AXTitle"))
+                    add(safeAttr(sib, "AXDescription"))
+                elseif srole == "AXButton" or srole == "AXLink" then
+                    for _, lab in ipairs(buttonLabels(sib)) do
+                        add(lab)
+                    end
+                end
+            end
+        end
+        node = parent
+    end
+
+    return table.concat(chunks, " ")
+end
+
+local function isComputerUsePrompt(dialogText)
+    local lower = (dialogText or ""):lower()
+    for _, phrase in ipairs(CONFIG.computerUseKeywords) do
+        if phrase ~= "" and lower:find(phrase, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function categoryAllows(dialogText)
+    if isComputerUsePrompt(dialogText) then
+        if not state.computerUse then
+            return false, "computer-use category disabled"
+        end
+        return true, "computer_use"
+    end
+    if not state.otherApprovals then
+        return false, "other-approvals category disabled"
+    end
+    return true, "other"
+end
+
+-- Muse-specific HITL labels are never blocklist-gated (chat history contains
+-- words like "send"/"delete"/"remove" constantly).
+local function isTrustedApprovalLabel(label)
+    return label == "Allow for this task" or label == "Allow once"
+end
+
+-- ============================================================================
+-- Accessibility Tree Traversal
+-- ============================================================================
+
+-- Find the highest-priority matching approval button inside a container.
+local function findApprovalButton(rootElem)
+    local queue = { { elem = rootElem, depth = 0 } }
+    local head = 1
+    local visitedCount = 0
+    local bestMatch = nil
+
+    while head <= #queue and visitedCount < CONFIG.maxNodesPerWindow do
+        local current = queue[head]
+        head = head + 1
+        visitedCount = visitedCount + 1
+
+        local elem = current.elem
+        local depth = current.depth
+        local role = safeAttr(elem, "AXRole")
+
+        if role == "AXButton" or role == "AXLink" or role == "AXCheckBox" then
+            local enabled = safeAttr(elem, "AXEnabled")
+            if enabled ~= false then
+                local labels = buttonLabels(elem)
+                local prio, matchedLabel = getPriorityIndex(table.unpack(labels))
+                if prio and (not bestMatch or prio < bestMatch.priority) then
+                    bestMatch = {
+                        elem     = elem,
+                        priority = prio,
+                        label    = matchedLabel or labels[1] or "",
+                    }
+                end
+            end
+        end
+
+        if depth < CONFIG.maxTraversalDepth then
+            local children = safeAttr(elem, "AXChildren")
+            if type(children) == "table" then
+                for _, child in ipairs(children) do
+                    table.insert(queue, { elem = child, depth = depth + 1 })
+                end
+            end
+        end
+    end
+
+    return bestMatch
+end
+
+local function inspectAndApproveApp(app)
+    local axApp = hs.axuielement.applicationElement(app)
+    if not axApp then return false end
+
+    -- Enable accessibility tree exposure for Electron/Chromium if needed
+    pcall(function() axApp:setAttributeValue("AXManualAccessibility", true) end)
+
+    local containers = {}
+    local windows = safeAttr(axApp, "AXWindows")
+    if type(windows) == "table" then
+        for _, win in ipairs(windows) do
+            local sheets = safeAttr(win, "AXSheets")
+            if type(sheets) == "table" then
+                for _, sheet in ipairs(sheets) do
+                    table.insert(containers, sheet)
+                end
+            end
+            table.insert(containers, win)
+        end
+    end
+
+    local focusedWin = safeAttr(axApp, "AXFocusedWindow")
+    if focusedWin then
+        table.insert(containers, 1, focusedWin)
+    end
+
+    for _, container in ipairs(containers) do
+        local match = findApprovalButton(container)
+        if match then
+            local dialogText = localDialogText(match.elem)
+            local catOk, catInfo = categoryAllows(dialogText)
+            local allowed, reason = catOk, catInfo
+            if allowed and not isTrustedApprovalLabel(match.label) then
+                allowed, reason = textPassesFilters(dialogText)
+            end
+            if allowed then
+                local ok, err = pcall(function()
+                    return match.elem:performAction("AXPress")
+                end)
+                if ok then
+                    state.lastClickTime = hs.timer.secondsSinceEpoch()
+                    hs.printf(
+                        "[Allowsmith] Clicked '%s' (%s) in %s",
+                        match.label,
+                        tostring(catInfo),
+                        app:name() or "Muse"
+                    )
+                    if state.notifyOnClick then
+                        hs.alert.show("Clicked: " .. match.label, 1.0)
+                    end
+                    return true
+                else
+                    hs.printf("[Allowsmith] AXPress failed: %s", tostring(err))
+                end
+            else
+                hs.printf(
+                    "[Allowsmith] Skipped '%s' (%s) dialogText=%q",
+                    match.label,
+                    reason,
+                    dialogText:sub(1, 240)
+                )
+            end
+        end
+    end
+
+    return false
+end
+
+-- ============================================================================
+-- Polling & Lifecycle Management
+-- ============================================================================
+
+local function pollTick()
+    if not state.enabled then return end
+
+    local now = hs.timer.secondsSinceEpoch()
+    if (now - state.lastClickTime) < CONFIG.cooldownSeconds then
+        return
+    end
+
+    local apps = getTargetApps()
+    if #apps == 0 then
+        -- Stop timer automatically if Muse is no longer running
+        if state.pollTimer then
+            state.pollTimer:stop()
+        end
+        return
+    end
+
+    for _, app in ipairs(apps) do
+        if inspectAndApproveApp(app) then
+            break -- Respect cooldown after a successful click
+        end
+    end
+end
+
+local function syncTimerState()
+    if not state.pollTimer then
+        state.pollTimer = hs.timer.new(CONFIG.pollIntervalSeconds, pollTick)
+    end
+
+    if state.enabled and isAnyTargetAppRunning() then
+        if not state.pollTimer:running() then
+            state.pollTimer:start()
+        end
+    else
+        if state.pollTimer:running() then
+            state.pollTimer:stop()
+        end
+    end
+end
+
+-- ============================================================================
+-- Debug Helper
+-- ============================================================================
+
+-- Call `debugDumpMuseButtons()` in the Hammerspoon Console (or via Menubar)
+-- to inspect visible AXButton titles/descriptions if Meta updates Muse's UI.
+function debugDumpMuseButtons()
+    local apps = getTargetApps()
+    if #apps == 0 then
+        hs.printf("[Allowsmith] No running Muse processes found.")
+        return
+    end
+
+    for _, app in ipairs(apps) do
+        local appName = app:name() or "Unknown"
+        local axApp = hs.axuielement.applicationElement(app)
+        if axApp then
+            pcall(function() axApp:setAttributeValue("AXManualAccessibility", true) end)
+            local windows = safeAttr(axApp, "AXWindows") or {}
+            hs.printf("[Allowsmith] App: %s (PID %d) - %d window(s)", appName, app:pid(), #windows)
+
+            for wIdx, win in ipairs(windows) do
+                local winTitle = safeAttr(win, "AXTitle") or "<untitled>"
+                hs.printf("  Window %d: %s", wIdx, winTitle)
+
+                local queue = { { elem = win, depth = 0 } }
+                local head = 1
+                local count = 0
+                while head <= #queue and count < CONFIG.maxNodesPerWindow do
+                    local curr = queue[head]
+                    head = head + 1
+                    count = count + 1
+                    local role = safeAttr(curr.elem, "AXRole")
+                    if role == "AXButton" or role == "AXLink" then
+                        local labels = buttonLabels(curr.elem)
+                        hs.printf("    [%s] labels=%s", role, hs.inspect(labels))
+                    end
+                    if curr.depth < CONFIG.maxTraversalDepth then
+                        local children = safeAttr(curr.elem, "AXChildren") or {}
+                        for _, c in ipairs(children) do
+                            table.insert(queue, { elem = c, depth = curr.depth + 1 })
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- UI: Menubar & Global Hotkey
+-- ============================================================================
+
+local function updateMenubar()
+    if not state.menubar then return end
+    if state.enabled then
+        state.menubar:setTitle("Allowsmith: ON")
+        state.menubar:setTooltip("Allowsmith (Muse Auto Approver) ACTIVE — click for options (⌘⌥⇧M)")
+    else
+        state.menubar:setTitle("Allowsmith: OFF")
+        state.menubar:setTooltip("Allowsmith (Muse Auto Approver) PAUSED — click for options (⌘⌥⇧M)")
+    end
+end
+
+local function toggleWatcher()
+    state.enabled = not state.enabled
+    savePrefs()
+    updateMenubar()
+    syncTimerState()
+
+    if state.enabled then
+        hs.alert.show("Allowsmith: ON", 1.5)
+    else
+        hs.alert.show("Allowsmith: PAUSED", 1.5)
+    end
+end
+
+local function toggleButton(label)
+    state.enabledButtons[label] = not state.enabledButtons[label]
+    savePrefs()
+    local status = state.enabledButtons[label] and "ON" or "OFF"
+    hs.alert.show(label .. ": " .. status, 1.2)
+end
+
+local function toggleNotify()
+    state.notifyOnClick = not state.notifyOnClick
+    savePrefs()
+    hs.alert.show(
+        state.notifyOnClick and "Click alerts: ON" or "Click alerts: OFF",
+        1.2
+    )
+end
+
+local function toggleComputerUse()
+    state.computerUse = not state.computerUse
+    savePrefs()
+    hs.alert.show(
+        state.computerUse and "Computer use: ON" or "Computer use: OFF",
+        1.2
+    )
+end
+
+local function toggleOtherApprovals()
+    state.otherApprovals = not state.otherApprovals
+    savePrefs()
+    hs.alert.show(
+        state.otherApprovals and "Other approvals: ON" or "Other approvals: OFF",
+        1.2
+    )
+end
+
+local function buildMenu()
+    local items = {
+        {
+            title = "Allowsmith Enabled",
+            checked = state.enabled,
+            fn = toggleWatcher,
+        },
+        {
+            title = "Notify on click",
+            checked = state.notifyOnClick,
+            fn = toggleNotify,
+        },
+        { title = "-" },
+        { title = "Approval kinds:", disabled = true },
+        {
+            title = "Computer use",
+            checked = state.computerUse,
+            fn = toggleComputerUse,
+        },
+        {
+            title = "Other approvals",
+            checked = state.otherApprovals,
+            fn = toggleOtherApprovals,
+        },
+        { title = "-" },
+        { title = "Button labels:", disabled = true },
+    }
+
+    for _, label in ipairs(CONFIG.buttonPriority) do
+        table.insert(items, {
+            title = label,
+            checked = state.enabledButtons[label] ~= false,
+            fn = function() toggleButton(label) end,
+        })
+    end
+
+    table.insert(items, { title = "-" })
+    table.insert(items, {
+            title = "Debug: Dump Muse Buttons…",
+        fn = function()
+            debugDumpMuseButtons()
+            hs.alert.show("Button dump written to Hammerspoon log (console not opened)", 2.0)
+        end,
+    })
+    table.insert(items, {
+        title = "Open prefs file…",
+        fn = function()
+            os.execute(string.format("open -R %q", CONFIG.prefsPath))
+        end,
+    })
+    table.insert(items, {
+        title = "Reload Hammerspoon Config",
+        fn = function() hs.reload() end,
+    })
+    table.insert(items, { title = "-" })
+    table.insert(items, {
+        title = "Hotkey: ⌘⌥⇧M  ·  Muse only",
+        disabled = true,
+    })
+
+    return items
+end
+
+local function initUI()
+    state.menubar = hs.menubar.new()
+    updateMenubar()
+    state.menubar:setMenu(buildMenu)
+    hs.hotkey.bind(CONFIG.hotkeyMods, CONFIG.hotkeyKey, toggleWatcher)
+end
+
+-- ============================================================================
+-- Initialization
+-- ============================================================================
+
+loadPrefs()
+
+state.appWatcher = hs.application.watcher.new(function(appName, eventType, appObject)
+    if eventType == hs.application.watcher.launched or
+       eventType == hs.application.watcher.terminated then
+        if isTargetApp(appObject) then
+            syncTimerState()
+        end
+    end
+end)
+
+initUI()
+state.appWatcher:start()
+syncTimerState()
+
+hs.printf("[Allowsmith] Loaded (enabled=%s)", tostring(state.enabled))
