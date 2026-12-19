@@ -10,9 +10,11 @@ Uses [Hammerspoon](https://www.hammerspoon.org/) + macOS Accessibility. Not affi
 
 ## Demo
 
-Watch Allowsmith click Muse Allow prompts before you install:
+Muse asks **Allow for this task**. Allowsmith clicks it, and the task continues.
 
-[Play the Allowsmith demo](https://github.com/BroaderPerspectiveLLC/allowsmith/blob/main/media/Allowsmith-Demo.mp4)
+![Allowsmith clicks Allow for this task](media/Allowsmith-demo.gif)
+
+[Watch the full demo](https://broaderperspectivellc.github.io/allowsmith/) — no install needed. The recording is also in [`media/Allowsmith-Demo.mp4`](media/Allowsmith-Demo.mp4).
 
 ---
 
