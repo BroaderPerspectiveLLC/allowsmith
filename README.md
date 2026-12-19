@@ -10,7 +10,9 @@ Uses [Hammerspoon](https://www.hammerspoon.org/) + macOS Accessibility. Not affi
 
 ## Demo
 
-[Watch the Allowsmith demo](media/Allowsmith-Demo.mp4)
+Watch Allowsmith click Muse Allow prompts before you install:
+
+[Play the Allowsmith demo](https://github.com/BroaderPerspectiveLLC/allowsmith/blob/main/media/Allowsmith-Demo.mp4)
 
 ---
 
