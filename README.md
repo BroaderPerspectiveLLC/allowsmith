@@ -8,6 +8,12 @@ Uses [Hammerspoon](https://www.hammerspoon.org/) + macOS Accessibility. Not affi
 
 ---
 
+## Demo
+
+[Watch the Allowsmith demo](media/Allowsmith-Demo.mp4)
+
+---
+
 ## Quick install
 
 **From a clone**
