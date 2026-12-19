@@ -39,7 +39,7 @@ ALLOWSMITH_REPO=BroaderPerspectiveLLC/allowsmith \
 
 The installer will:
 
-1. Install Hammerspoon via Homebrew if needed  
+1. Download the official Hammerspoon app if it is missing (Homebrew only if that download fails)  
 2. Copy the watcher into `~/.hammerspoon/`  
 3. Wire `init.lua`  
 4. Open the Accessibility settings pane  
