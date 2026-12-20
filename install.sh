@@ -4,13 +4,12 @@
 #   curl -fsSL https://raw.githubusercontent.com/OWNER/allowsmith/main/install.sh | bash
 set -euo pipefail
 
-REPO_SLUG="${ALLOWSMITH_REPO:-${MUSE_AUTO_APPROVER_REPO:-OWNER/allowsmith}}"
-BRANCH="${ALLOWSMITH_BRANCH:-${MUSE_AUTO_APPROVER_BRANCH:-main}}"
+REPO_SLUG="${ALLOWSMITH_REPO:-OWNER/allowsmith}"
+BRANCH="${ALLOWSMITH_BRANCH:-main}"
 RAW_BASE="https://raw.githubusercontent.com/${REPO_SLUG}/${BRANCH}"
 
 HS_DIR="${HOME}/.hammerspoon"
 DEST="${HS_DIR}/allowsmith.lua"
-LEGACY_DEST="${HS_DIR}/muse_watcher.lua"
 INIT="${HS_DIR}/init.lua"
 TMP_DIR=""
 HS_TMP=""
@@ -147,13 +146,7 @@ mkdir -p "$HS_DIR"
 cp "$SRC" "$DEST"
 echo "Installed: $DEST"
 
-if [[ -f "$LEGACY_DEST" ]]; then
-  rm -f "$LEGACY_DEST"
-  echo "Removed legacy: $LEGACY_DEST"
-fi
-
 MARKER='require("allowsmith")'
-LEGACY_MARKER='require("muse_watcher")'
 SNIPPET=$'\n-- Allowsmith (Muse Auto Approver)\nhs.allowAppleScript(true)\npcall(require, "hs.ipc")\nrequire("allowsmith")\n'
 
 if [[ ! -f "$INIT" ]]; then
@@ -161,14 +154,6 @@ if [[ ! -f "$INIT" ]]; then
   echo "Created: $INIT"
 elif grep -Fq "$MARKER" "$INIT"; then
   echo "init.lua already loads allowsmith — left unchanged"
-elif grep -Fq "$LEGACY_MARKER" "$INIT"; then
-  # Portable in-place edit (macOS BSD sed + GNU sed)
-  if sed --version >/dev/null 2>&1; then
-    sed -i 's/require("muse_watcher")/require("allowsmith")/g; s/-- Muse Auto-Approver/-- Allowsmith (Muse Auto Approver)/g' "$INIT"
-  else
-    sed -i '' 's/require("muse_watcher")/require("allowsmith")/g; s/-- Muse Auto-Approver/-- Allowsmith (Muse Auto Approver)/g' "$INIT"
-  fi
-  echo "Migrated init.lua from muse_watcher → allowsmith"
 else
   printf '%s' "$SNIPPET" >> "$INIT"
   echo "Appended allowsmith require to $INIT"

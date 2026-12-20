@@ -44,7 +44,7 @@ The installer will:
 3. Wire `init.lua`  
 4. Open the Accessibility settings pane  
 
-Then enable **Hammerspoon** under **System Settings → Privacy & Security → Accessibility**, and confirm the menu bar shows **Allowsmith: ON**.
+Then enable **Hammerspoon** under **System Settings → Privacy & Security → Accessibility**, and confirm the menu bar shows **Allowsmith: ON**. That means approvals are on and Guardrails are on.
 
 For 24/7: Hammerspoon → Preferences → **Launch Hammerspoon at login**.
 
@@ -56,13 +56,16 @@ For 24/7: Hammerspoon → Preferences → **Launch Hammerspoon at login**.
 |--------|----------------|
 | **Allowsmith Enabled** | Master on/off (also `⌘ ⌥ ⇧ M`) |
 | **Notify on click** | Brief on-screen alert when a button is pressed |
+| **Guardrails** | Pause on risky prompts and approval loops. Turn off for fully autonomous approvals |
 | **Computer use** | Auto-accept computer-control / computer-use prompts |
 | **Other approvals** | Auto-accept everything else (connectors, web, files, …) |
 | **Allow for this task** / **Allow once** / **Allow** | Fine-grained button-label filter |
 | **Debug: Dump Muse Buttons…** | List Muse AX labels if Meta renames UI |
 | **Open prefs file…** | Edit saved toggles (`allowsmith.json`) |
 
-Defaults: both approval kinds on, all button labels on. Turn **Other approvals** off if you only want computer-use clicks (or the reverse). Prefs persist across reloads.
+Defaults: Guardrails on, both approval kinds on, all button labels on. Turn **Guardrails** off if you want Muse to run fully autonomous. Turn **Other approvals** off if you only want computer-use clicks (or the reverse). Prefs persist across reloads.
+
+Menu bar states: **ON** means approvals with Guardrails, **AUTO** means fully autonomous approvals, **OFF** means paused.
 
 Classification uses nearby prompt text (phrases like “computer use”, “computer control”, “control your Mac”). If Meta changes wording, tweak `computerUseKeywords` in `allowsmith.lua` or use **Debug**.
 
@@ -71,8 +74,11 @@ Classification uses nearby prompt text (phrases like “computer use”, “comp
 ## Safety
 
 - Only targets Meta Muse (bundle `com.meta.endo`)
-- Generic **Allow** still uses a local dialog word-filter (`Delete`, `Purchase`, …)
-- Muse-specific labels (**Allow for this task**, **Allow once**) are trusted and not blocked by chat history
+- **Guardrails** are on by default and apply to **Allow for this task**, **Allow once**, and **Allow**
+- Guardrails scan the local prompt text for risky words and phrases such as `Delete`, `Purchase`, `Send`, `Password`, `Terminal`, and `sudo`
+- Guardrails also pause Allowsmith after 5 approvals in 10 seconds, or if the same prompt is approved 3 times within 30 seconds
+- A Guardrails pause turns Allowsmith **OFF** and shows the reason. Dismiss the Muse prompt, then turn Allowsmith back on
+- Turn **Guardrails** off in the menu for fully autonomous approvals
 - Pause anytime from the menu or hotkey
 
 ---
@@ -86,16 +92,13 @@ Hammerspoon polls Muse’s Accessibility tree ~3×/sec and calls `AXPress` (no c
 ## Troubleshooting
 
 **Skipped / not clicking**  
-Menu → **Debug: Dump Muse Buttons…** while the dialog is open. Confirm the label matches exactly.
+Menu → **Debug: Dump Muse Buttons…** while the dialog is open. Confirm the label matches exactly. If the menu bar shows **Allowsmith: OFF** after a Guardrails pause, dismiss that Muse prompt and turn Allowsmith back on.
 
 **Menu bar missing Allowsmith: ON**  
-Reload Hammerspoon config; confirm `require("allowsmith")` is in `~/.hammerspoon/init.lua`.
+Reload Hammerspoon config; confirm `require("allowsmith")` is in `~/.hammerspoon/init.lua`. **Allowsmith: AUTO** is expected when Guardrails are off.
 
 **Accessibility**  
 Re-add Hammerspoon after updates under Privacy & Security → Accessibility.
-
-**Upgrading from Muse Auto-Approver**  
-Re-run `./install.sh`. It migrates `init.lua`, installs `allowsmith.lua`, and removes the old `muse_watcher.lua`. Existing prefs in `muse_auto_approver.json` are still read until you change a toggle (then saved as `allowsmith.json`).
 
 ---
 

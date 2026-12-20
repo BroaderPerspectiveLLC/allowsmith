@@ -29,8 +29,8 @@ local CONFIG = {
     maxTraversalDepth   = 18,
     maxNodesPerWindow   = 1200,
 
-    -- Safety: Keyword filtering against surrounding dialog text (case-insensitive)
-    -- If ANY blocklist word appears in the dialog/window text, auto-click is skipped.
+    -- Guardrails scan the local prompt text only, not chat history.
+    -- If ANY pattern appears and Guardrails is on, Allowsmith pauses.
     blocklist = {
         "Delete",
         "Purchase",
@@ -38,7 +38,32 @@ local CONFIG = {
         "Remove",
         "Format",
         "Erase",
+        "Checkout",
+        "Pay now",
+        "Confirm purchase",
+        "Place order",
+        "Wire transfer",
+        "Payment",
+        "Credit card",
+        "Permanently",
+        "Empty Trash",
+        "Factory reset",
+        "Password",
+        "Terminal",
+        "rm -rf",
+        "sudo",
+        "mkfs",
+        "chmod 777",
+        ".ssh",
+        ".env",
+        "Keychain",
     },
+
+    -- Circuit breaker. Trips only while Guardrails is on.
+    rateLimitWindowSeconds = 10,
+    rateLimitMaxClicks = 5,
+    repeatWindowSeconds = 30,
+    repeatLimit = 3,
 
     -- Optional allowlist: if non-empty, AT LEAST ONE keyword must appear in the
     -- dialog/window text for auto-click to proceed. Leave {} to allow all non-blocked.
@@ -57,6 +82,8 @@ local CONFIG = {
     -- Category defaults (both on = current behavior)
     computerUseDefault = true,
     otherApprovalsDefault = true,
+    -- Guardrails default on. Turn off for fully autonomous approvals.
+    guardrailsDefault = true,
 
     -- Phrases that mark a prompt as computer-use / computer-control
     computerUseKeywords = {
@@ -79,19 +106,23 @@ local CONFIG = {
 
     -- Persist menu toggles here (created on first change)
     prefsPath = hs.configdir .. "/allowsmith.json",
-    -- Legacy prefs from pre-Allowsmith installs
-    legacyPrefsPath = hs.configdir .. "/muse_auto_approver.json",
 }
 
 -- ============================================================================
 -- Internal State
 -- ============================================================================
 
+local tripGuardrail
+local updateMenubar
+local syncTimerState
+
 local state = {
     enabled       = CONFIG.enabledOnStart,
     notifyOnClick = CONFIG.notifyOnClickDefault,
     computerUse   = CONFIG.computerUseDefault,
     otherApprovals = CONFIG.otherApprovalsDefault,
+    guardrails    = CONFIG.guardrailsDefault,
+    recentClicks  = {},
     -- Per-label enable flags (menu toggles)
     enabledButtons = {},
     lastClickTime = 0,
@@ -178,9 +209,6 @@ end
 
 local function loadPrefs()
     local f = io.open(CONFIG.prefsPath, "r")
-    if not f and CONFIG.legacyPrefsPath then
-        f = io.open(CONFIG.legacyPrefsPath, "r")
-    end
     if not f then return end
     local body = f:read("*a")
     f:close()
@@ -191,6 +219,7 @@ local function loadPrefs()
     if type(data.notifyOnClick) == "boolean" then state.notifyOnClick = data.notifyOnClick end
     if type(data.computerUse) == "boolean" then state.computerUse = data.computerUse end
     if type(data.otherApprovals) == "boolean" then state.otherApprovals = data.otherApprovals end
+    if type(data.guardrails) == "boolean" then state.guardrails = data.guardrails end
     if type(data.enabledButtons) == "table" then
         for _, label in ipairs(CONFIG.buttonPriority) do
             if type(data.enabledButtons[label]) == "boolean" then
@@ -206,6 +235,7 @@ local function savePrefs()
         notifyOnClick = state.notifyOnClick,
         computerUse = state.computerUse,
         otherApprovals = state.otherApprovals,
+        guardrails = state.guardrails,
         enabledButtons = state.enabledButtons,
     }
     local ok, encoded = pcall(hs.json.encode, payload, true)
@@ -261,13 +291,76 @@ local function containsWholeWord(haystack, needle)
     end
 end
 
-local function textPassesFilters(combinedText)
-    for _, blocked in ipairs(CONFIG.blocklist) do
-        if blocked ~= "" and containsWholeWord(combinedText, blocked) then
-            return false, "blocked by keyword: " .. blocked
+local function promptFingerprint(dialogText)
+    local text = (dialogText or ""):lower():gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    return text:sub(1, 180)
+end
+
+tripGuardrail = function(reason, detail)
+    state.enabled = false
+    state.recentClicks = {}
+    savePrefs()
+    updateMenubar()
+    syncTimerState()
+    local shown = detail or reason
+    if #shown > 180 then shown = shown:sub(1, 180) .. "…" end
+    hs.printf("[Allowsmith] Guardrail pause: %s | %s", reason, shown)
+    hs.alert.show("Allowsmith paused: " .. reason, 3.0)
+    hs.notify.new({
+        title = "Allowsmith paused",
+        informativeText = reason .. "\n" .. shown,
+    }):send()
+end
+
+local function recordApproval(dialogText)
+    local now = hs.timer.secondsSinceEpoch()
+    table.insert(state.recentClicks, {
+        at = now,
+        fingerprint = promptFingerprint(dialogText),
+    })
+    local kept = {}
+    local oldest = now - math.max(CONFIG.rateLimitWindowSeconds, CONFIG.repeatWindowSeconds)
+    for _, click in ipairs(state.recentClicks) do
+        if click.at >= oldest then
+            table.insert(kept, click)
         end
     end
+    state.recentClicks = kept
+end
 
+local function guardrailBlocks(dialogText)
+    if not state.guardrails then
+        return false, nil
+    end
+
+    local now = hs.timer.secondsSinceEpoch()
+    local recent = 0
+    local repeats = 0
+    local fingerprint = promptFingerprint(dialogText)
+    for _, click in ipairs(state.recentClicks) do
+        if (now - click.at) <= CONFIG.rateLimitWindowSeconds then
+            recent = recent + 1
+        end
+        if click.fingerprint == fingerprint and (now - click.at) <= CONFIG.repeatWindowSeconds then
+            repeats = repeats + 1
+        end
+    end
+    if recent >= CONFIG.rateLimitMaxClicks then
+        return true, "too many approvals in " .. CONFIG.rateLimitWindowSeconds .. " seconds"
+    end
+    if repeats >= CONFIG.repeatLimit then
+        return true, "same prompt repeated " .. CONFIG.repeatLimit .. " times"
+    end
+
+    for _, blocked in ipairs(CONFIG.blocklist) do
+        if blocked ~= "" and containsWholeWord(dialogText, blocked) then
+            return true, "blocked by keyword: " .. blocked
+        end
+    end
+    return false, nil
+end
+
+local function textPassesFilters(combinedText)
     if #CONFIG.allowlist > 0 then
         local matched = false
         for _, allowed in ipairs(CONFIG.allowlist) do
@@ -314,8 +407,9 @@ local function collectText(rootElem, maxNodes, maxDepth)
     return table.concat(chunks, " ")
 end
 
--- Local dialog text only: button labels + nearby parent/sibling captions.
--- Caps length and skips huge scroll/chat blobs so history never pollutes filters.
+-- Local dialog text only: the approval button plus nearby prompt captions.
+-- Sibling buttons are ignored so the chat composer "Send" control cannot trip
+-- Guardrails. Huge scroll/chat blobs are skipped the same way.
 local function localDialogText(buttonElem)
     local chunks = {}
     local total = 0
@@ -344,19 +438,18 @@ local function localDialogText(buttonElem)
                 return sheetText:sub(1, 1200)
             end
         end
-        -- Skip deep scroll areas (chat history) — only take direct short children
+        -- Skip deep scroll areas (chat history) and crowded containers
         if role ~= "AXScrollArea" then
             local siblings = safeAttr(parent, "AXChildren") or {}
+            if #siblings > 16 then
+                break
+            end
             for _, sib in ipairs(siblings) do
                 local srole = safeAttr(sib, "AXRole")
                 if srole == "AXStaticText" or srole == "AXHeading" then
                     add(safeAttr(sib, "AXValue"))
                     add(safeAttr(sib, "AXTitle"))
                     add(safeAttr(sib, "AXDescription"))
-                elseif srole == "AXButton" or srole == "AXLink" then
-                    for _, lab in ipairs(buttonLabels(sib)) do
-                        add(lab)
-                    end
                 end
             end
         end
@@ -387,12 +480,6 @@ local function categoryAllows(dialogText)
         return false, "other-approvals category disabled"
     end
     return true, "other"
-end
-
--- Muse-specific HITL labels are never blocklist-gated (chat history contains
--- words like "send"/"delete"/"remove" constantly).
-local function isTrustedApprovalLabel(label)
-    return label == "Allow for this task" or label == "Allow once"
 end
 
 -- ============================================================================
@@ -475,7 +562,12 @@ local function inspectAndApproveApp(app)
             local dialogText = localDialogText(match.elem)
             local catOk, catInfo = categoryAllows(dialogText)
             local allowed, reason = catOk, catInfo
-            if allowed and not isTrustedApprovalLabel(match.label) then
+            if allowed then
+                local blocked, blockReason = guardrailBlocks(dialogText)
+                if blocked then
+                    tripGuardrail(blockReason, dialogText)
+                    return false
+                end
                 allowed, reason = textPassesFilters(dialogText)
             end
             if allowed then
@@ -484,6 +576,9 @@ local function inspectAndApproveApp(app)
                 end)
                 if ok then
                     state.lastClickTime = hs.timer.secondsSinceEpoch()
+                    if state.guardrails then
+                        recordApproval(dialogText)
+                    end
                     hs.printf(
                         "[Allowsmith] Clicked '%s' (%s) in %s",
                         match.label,
@@ -539,7 +634,7 @@ local function pollTick()
     end
 end
 
-local function syncTimerState()
+syncTimerState = function()
     if not state.pollTimer then
         state.pollTimer = hs.timer.new(CONFIG.pollIntervalSeconds, pollTick)
     end
@@ -607,25 +702,33 @@ end
 -- UI: Menubar & Global Hotkey
 -- ============================================================================
 
-local function updateMenubar()
+updateMenubar = function()
     if not state.menubar then return end
     if state.enabled then
-        state.menubar:setTitle("Allowsmith: ON")
-        state.menubar:setTooltip("Allowsmith (Muse Auto Approver) ACTIVE — click for options (⌘⌥⇧M)")
+        if state.guardrails then
+            state.menubar:setTitle("Allowsmith: ON")
+            state.menubar:setTooltip("Allowsmith ON with guardrails — click for options (⌘⌥⇧M)")
+        else
+            state.menubar:setTitle("Allowsmith: AUTO")
+            state.menubar:setTooltip("Allowsmith fully autonomous — click for options (⌘⌥⇧M)")
+        end
     else
         state.menubar:setTitle("Allowsmith: OFF")
-        state.menubar:setTooltip("Allowsmith (Muse Auto Approver) PAUSED — click for options (⌘⌥⇧M)")
+        state.menubar:setTooltip("Allowsmith paused — click for options (⌘⌥⇧M)")
     end
 end
 
 local function toggleWatcher()
     state.enabled = not state.enabled
+    if state.enabled then
+        state.recentClicks = {}
+    end
     savePrefs()
     updateMenubar()
     syncTimerState()
 
     if state.enabled then
-        hs.alert.show("Allowsmith: ON", 1.5)
+        hs.alert.show(state.guardrails and "Allowsmith: ON" or "Allowsmith: AUTO", 1.5)
     else
         hs.alert.show("Allowsmith: PAUSED", 1.5)
     end
@@ -665,6 +768,18 @@ local function toggleOtherApprovals()
     )
 end
 
+local function toggleGuardrails()
+    state.guardrails = not state.guardrails
+    state.recentClicks = {}
+    savePrefs()
+    updateMenubar()
+    if state.guardrails then
+        hs.alert.show("Guardrails: ON", 1.2)
+    else
+        hs.alert.show("Guardrails: OFF — fully autonomous", 1.8)
+    end
+end
+
 local function buildMenu()
     local items = {
         {
@@ -676,6 +791,11 @@ local function buildMenu()
             title = "Notify on click",
             checked = state.notifyOnClick,
             fn = toggleNotify,
+        },
+        {
+            title = "Guardrails",
+            checked = state.guardrails,
+            fn = toggleGuardrails,
         },
         { title = "-" },
         { title = "Approval kinds:", disabled = true },
