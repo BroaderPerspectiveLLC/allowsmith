@@ -23,11 +23,30 @@ local CONFIG = {
     },
     matchSubstrings = false,
 
+    -- Browser Muse windows are identified by muse.ai, not by window title.
+    browserBundleIDs = {
+        "com.microsoft.edgemac",
+        "com.google.Chrome",
+        "com.apple.Safari",
+        "org.mozilla.firefox",
+        "company.thebrowser.Browser",
+        "com.brave.Browser",
+        "com.operasoftware.Opera",
+        "com.vivaldi.Vivaldi",
+        "company.thebrowser.dia",
+    },
+    museWebHosts = {
+        "muse.ai",
+    },
+
     -- Polling & debounce
     pollIntervalSeconds = 0.35,
     cooldownSeconds     = 0.8,
     maxTraversalDepth   = 18,
     maxNodesPerWindow   = 1200,
+    -- Browser pages nest the prompt deeper than the Mac app.
+    browserMaxTraversalDepth = 28,
+    browserMaxNodesPerWindow = 2500,
 
     -- Guardrails scan the local prompt text only, not chat history.
     -- If ANY pattern appears and Guardrails is on, Allowsmith pauses.
@@ -61,7 +80,8 @@ local CONFIG = {
 
     -- Circuit breaker. Trips only while Guardrails is on.
     rateLimitWindowSeconds = 10,
-    rateLimitMaxClicks = 5,
+    -- High enough for several visible Muse browser windows to approve together.
+    rateLimitMaxClicks = 8,
     repeatWindowSeconds = 30,
     repeatLimit = 3,
 
@@ -84,6 +104,8 @@ local CONFIG = {
     otherApprovalsDefault = true,
     -- Guardrails default on. Turn off for fully autonomous approvals.
     guardrailsDefault = true,
+    -- Browser Muse approvals stay off until the user turns the toggle on.
+    browserApprovalsDefault = false,
 
     -- Phrases that mark a prompt as computer-use / computer-control
     computerUseKeywords = {
@@ -122,6 +144,7 @@ local state = {
     computerUse   = CONFIG.computerUseDefault,
     otherApprovals = CONFIG.otherApprovalsDefault,
     guardrails    = CONFIG.guardrailsDefault,
+    browserApprovals = CONFIG.browserApprovalsDefault,
     recentClicks  = {},
     -- Per-label enable flags (menu toggles)
     enabledButtons = {},
@@ -168,10 +191,23 @@ local function isTargetApp(app)
     return false
 end
 
+local function isBrowserApp(app)
+    if not app then return false end
+    local bundle = app:bundleID() or ""
+    for _, bid in ipairs(CONFIG.browserBundleIDs or {}) do
+        if bundle == bid then
+            return true
+        end
+    end
+    return false
+end
+
 local function getTargetApps()
     local matches = {}
     for _, app in ipairs(hs.application.runningApplications()) do
         if isTargetApp(app) then
+            table.insert(matches, app)
+        elseif state.browserApprovals and isBrowserApp(app) then
             table.insert(matches, app)
         end
     end
@@ -220,6 +256,7 @@ local function loadPrefs()
     if type(data.computerUse) == "boolean" then state.computerUse = data.computerUse end
     if type(data.otherApprovals) == "boolean" then state.otherApprovals = data.otherApprovals end
     if type(data.guardrails) == "boolean" then state.guardrails = data.guardrails end
+    if type(data.browserApprovals) == "boolean" then state.browserApprovals = data.browserApprovals end
     if type(data.enabledButtons) == "table" then
         for _, label in ipairs(CONFIG.buttonPriority) do
             if type(data.enabledButtons[label]) == "boolean" then
@@ -236,6 +273,7 @@ local function savePrefs()
         computerUse = state.computerUse,
         otherApprovals = state.otherApprovals,
         guardrails = state.guardrails,
+        browserApprovals = state.browserApprovals,
         enabledButtons = state.enabledButtons,
     }
     local ok, encoded = pcall(hs.json.encode, payload, true)
@@ -459,6 +497,93 @@ local function localDialogText(buttonElem)
     return table.concat(chunks, " ")
 end
 
+local function hostIsMuse(host)
+    host = (host or ""):lower():gsub("^www%.", "")
+    for _, museHost in ipairs(CONFIG.museWebHosts or {}) do
+        if host == museHost or host:sub(-(#museHost + 1)) == ("." .. museHost) then
+            return true
+        end
+    end
+    return false
+end
+
+local function urlIsMuse(url)
+    if type(url) ~= "string" or url == "" then return false end
+    local lower = url:lower()
+    local host = lower:match("^https?://([^/%s]+)") or lower:match("^([^/%s]+)")
+    if not host then return false end
+    host = host:gsub(":%d+$", "")
+    return hostIsMuse(host)
+end
+
+local function windowIsMuse(win)
+    local queue = { { elem = win, depth = 0 } }
+    local head, visited = 1, 0
+    while head <= #queue and visited < 400 do
+        local current = queue[head]
+        head = head + 1
+        visited = visited + 1
+        local role = safeAttr(current.elem, "AXRole") or ""
+        if role == "AXTextField" or role == "AXComboBox" then
+            local value = safeAttr(current.elem, "AXValue")
+            if urlIsMuse(value) then
+                return true
+            end
+        end
+        if role == "AXWebArea" then
+            local title = normalizeLabel(safeAttr(current.elem, "AXTitle") or "")
+            local document = safeAttr(current.elem, "AXDocument") or safeAttr(current.elem, "AXURL")
+            if title == "Muse" or urlIsMuse(document) then
+                return true
+            end
+        end
+        local document = safeAttr(current.elem, "AXDocument")
+        if urlIsMuse(document) then
+            return true
+        end
+        if current.depth < 12 then
+            local children = safeAttr(current.elem, "AXChildren")
+            if type(children) == "table" then
+                for _, child in ipairs(children) do
+                    table.insert(queue, { elem = child, depth = current.depth + 1 })
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function hasNearbyDeny(buttonElem)
+    local node = buttonElem
+    for _ = 1, 5 do
+        local parent = safeAttr(node, "AXParent")
+        if not parent then return false end
+        local children = safeAttr(parent, "AXChildren") or {}
+        for _, sib in ipairs(children) do
+            local role = safeAttr(sib, "AXRole")
+            if role == "AXButton" or role == "AXLink" then
+                for _, lab in ipairs(buttonLabels(sib)) do
+                    if lab == "Deny" then
+                        return true
+                    end
+                end
+            end
+        end
+        node = parent
+    end
+    return false
+end
+
+local function looksLikeBrowserPrompt(dialogText)
+    local lower = (dialogText or ""):lower()
+    return lower:find("allow ", 1, true) ~= nil
+        or lower:find("permission", 1, true) ~= nil
+        or lower:find("approval required", 1, true) ~= nil
+        or lower:find("browser task", 1, true) ~= nil
+        or lower:find("allow for this task", 1, true) ~= nil
+        or lower:find("allow once", 1, true) ~= nil
+end
+
 local function isComputerUsePrompt(dialogText)
     local lower = (dialogText or ""):lower()
     for _, phrase in ipairs(CONFIG.computerUseKeywords) do
@@ -487,13 +612,15 @@ end
 -- ============================================================================
 
 -- Find the highest-priority matching approval button inside a container.
-local function findApprovalButton(rootElem)
+local function findApprovalButton(rootElem, maxDepth, maxNodes)
+    maxDepth = maxDepth or CONFIG.maxTraversalDepth
+    maxNodes = maxNodes or CONFIG.maxNodesPerWindow
     local queue = { { elem = rootElem, depth = 0 } }
     local head = 1
     local visitedCount = 0
     local bestMatch = nil
 
-    while head <= #queue and visitedCount < CONFIG.maxNodesPerWindow do
+    while head <= #queue and visitedCount < maxNodes do
         local current = queue[head]
         head = head + 1
         visitedCount = visitedCount + 1
@@ -517,7 +644,7 @@ local function findApprovalButton(rootElem)
             end
         end
 
-        if depth < CONFIG.maxTraversalDepth then
+        if depth < maxDepth then
             local children = safeAttr(elem, "AXChildren")
             if type(children) == "table" then
                 for _, child in ipairs(children) do
@@ -537,31 +664,44 @@ local function inspectAndApproveApp(app)
     -- Enable accessibility tree exposure for Electron/Chromium if needed
     pcall(function() axApp:setAttributeValue("AXManualAccessibility", true) end)
 
+    local browser = isBrowserApp(app) and not isTargetApp(app)
+    local maxDepth = browser and CONFIG.browserMaxTraversalDepth or CONFIG.maxTraversalDepth
+    local maxNodes = browser and CONFIG.browserMaxNodesPerWindow or CONFIG.maxNodesPerWindow
+
     local containers = {}
     local windows = safeAttr(axApp, "AXWindows")
     if type(windows) == "table" then
         for _, win in ipairs(windows) do
-            local sheets = safeAttr(win, "AXSheets")
-            if type(sheets) == "table" then
-                for _, sheet in ipairs(sheets) do
-                    table.insert(containers, sheet)
+            if (not browser) or windowIsMuse(win) then
+                local sheets = safeAttr(win, "AXSheets")
+                if type(sheets) == "table" then
+                    for _, sheet in ipairs(sheets) do
+                        table.insert(containers, sheet)
+                    end
                 end
+                table.insert(containers, win)
             end
-            table.insert(containers, win)
         end
     end
 
     local focusedWin = safeAttr(axApp, "AXFocusedWindow")
-    if focusedWin then
+    if focusedWin and ((not browser) or windowIsMuse(focusedWin)) then
         table.insert(containers, 1, focusedWin)
     end
 
     for _, container in ipairs(containers) do
-        local match = findApprovalButton(container)
+        local match = findApprovalButton(container, maxDepth, maxNodes)
         if match then
             local dialogText = localDialogText(match.elem)
             local catOk, catInfo = categoryAllows(dialogText)
             local allowed, reason = catOk, catInfo
+            if allowed and browser then
+                if not hasNearbyDeny(match.elem) then
+                    allowed, reason = false, "browser prompt missing Deny"
+                elseif not looksLikeBrowserPrompt(dialogText) then
+                    allowed, reason = false, "browser text is not a Muse prompt"
+                end
+            end
             if allowed then
                 local blocked, blockReason = guardrailBlocks(dialogText)
                 if blocked then
@@ -583,7 +723,7 @@ local function inspectAndApproveApp(app)
                         "[Allowsmith] Clicked '%s' (%s) in %s",
                         match.label,
                         tostring(catInfo),
-                        app:name() or "Muse"
+                        app:name() or (browser and "browser" or "Muse")
                     )
                     if state.notifyOnClick then
                         hs.alert.show("Clicked: " .. match.label, 1.0)
@@ -659,7 +799,7 @@ end
 function debugDumpMuseButtons()
     local apps = getTargetApps()
     if #apps == 0 then
-        hs.printf("[Allowsmith] No running Muse processes found.")
+        hs.printf("[Allowsmith] No running Muse app or browser Muse windows found.")
         return
     end
 
@@ -671,26 +811,34 @@ function debugDumpMuseButtons()
             local windows = safeAttr(axApp, "AXWindows") or {}
             hs.printf("[Allowsmith] App: %s (PID %d) - %d window(s)", appName, app:pid(), #windows)
 
+            local browser = isBrowserApp(app) and not isTargetApp(app)
+            local maxDepth = browser and CONFIG.browserMaxTraversalDepth or CONFIG.maxTraversalDepth
+            local maxNodes = browser and CONFIG.browserMaxNodesPerWindow or CONFIG.maxNodesPerWindow
+
             for wIdx, win in ipairs(windows) do
                 local winTitle = safeAttr(win, "AXTitle") or "<untitled>"
-                hs.printf("  Window %d: %s", wIdx, winTitle)
+                if browser and not windowIsMuse(win) then
+                    hs.printf("  Window %d: %s (skipped, not muse.ai)", wIdx, winTitle)
+                else
+                    hs.printf("  Window %d: %s", wIdx, winTitle)
 
-                local queue = { { elem = win, depth = 0 } }
-                local head = 1
-                local count = 0
-                while head <= #queue and count < CONFIG.maxNodesPerWindow do
-                    local curr = queue[head]
-                    head = head + 1
-                    count = count + 1
-                    local role = safeAttr(curr.elem, "AXRole")
-                    if role == "AXButton" or role == "AXLink" then
-                        local labels = buttonLabels(curr.elem)
-                        hs.printf("    [%s] labels=%s", role, hs.inspect(labels))
-                    end
-                    if curr.depth < CONFIG.maxTraversalDepth then
-                        local children = safeAttr(curr.elem, "AXChildren") or {}
-                        for _, c in ipairs(children) do
-                            table.insert(queue, { elem = c, depth = curr.depth + 1 })
+                    local queue = { { elem = win, depth = 0 } }
+                    local head = 1
+                    local count = 0
+                    while head <= #queue and count < maxNodes do
+                        local curr = queue[head]
+                        head = head + 1
+                        count = count + 1
+                        local role = safeAttr(curr.elem, "AXRole")
+                        if role == "AXButton" or role == "AXLink" then
+                            local labels = buttonLabels(curr.elem)
+                            hs.printf("    [%s] labels=%s", role, hs.inspect(labels))
+                        end
+                        if curr.depth < maxDepth then
+                            local children = safeAttr(curr.elem, "AXChildren") or {}
+                            for _, c in ipairs(children) do
+                                table.insert(queue, { elem = c, depth = curr.depth + 1 })
+                            end
                         end
                     end
                 end
@@ -780,6 +928,16 @@ local function toggleGuardrails()
     end
 end
 
+local function toggleBrowserApprovals()
+    state.browserApprovals = not state.browserApprovals
+    savePrefs()
+    syncTimerState()
+    hs.alert.show(
+        state.browserApprovals and "Browser Muse: ON" or "Browser Muse: OFF",
+        1.2
+    )
+end
+
 local function buildMenu()
     local items = {
         {
@@ -796,6 +954,11 @@ local function buildMenu()
             title = "Guardrails",
             checked = state.guardrails,
             fn = toggleGuardrails,
+        },
+        {
+            title = "Browser Muse",
+            checked = state.browserApprovals,
+            fn = toggleBrowserApprovals,
         },
         { title = "-" },
         { title = "Approval kinds:", disabled = true },
@@ -841,7 +1004,7 @@ local function buildMenu()
     })
     table.insert(items, { title = "-" })
     table.insert(items, {
-        title = "Hotkey: ⌘⌥⇧M  ·  Muse only",
+        title = "Hotkey: ⌘⌥⇧M  ·  Muse app and muse.ai",
         disabled = true,
     })
 
@@ -864,7 +1027,7 @@ loadPrefs()
 state.appWatcher = hs.application.watcher.new(function(appName, eventType, appObject)
     if eventType == hs.application.watcher.launched or
        eventType == hs.application.watcher.terminated then
-        if isTargetApp(appObject) then
+        if isTargetApp(appObject) or (state.browserApprovals and isBrowserApp(appObject)) then
             syncTimerState()
         end
     end
