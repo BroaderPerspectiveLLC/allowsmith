@@ -81,6 +81,7 @@ Classification uses nearby prompt text (phrases like “computer use”, “comp
 - Keep each Muse browser session in its own visible window. A background tab may stay hidden until that tab is selected
 - **Guardrails** are on by default and apply to **Allow for this task**, **Allow once**, and **Allow**
 - Guardrails scan the local prompt text for risky words and phrases such as `Delete`, `Purchase`, `Send`, `Password`, `Terminal`, and `sudo`
+- Reply prompts still use Guardrails, except the **Send** keyword. Reply and email prompts often say send, and that wording should not pause **Reply**
 - Guardrails also pause Allowsmith after 8 approvals in 10 seconds, or if the same prompt is approved 3 times within 30 seconds
 - A Guardrails pause turns Allowsmith **OFF** and shows the reason. Dismiss the Muse prompt, then turn Allowsmith back on
 - Turn **Guardrails** off in the menu for fully autonomous approvals

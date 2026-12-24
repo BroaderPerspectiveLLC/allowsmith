@@ -386,7 +386,7 @@ local function recordApproval(dialogText)
     state.recentClicks = kept
 end
 
-local function guardrailBlocks(dialogText)
+local function guardrailBlocks(dialogText, buttonLabel)
     if not state.guardrails then
         return false, nil
     end
@@ -411,7 +411,9 @@ local function guardrailBlocks(dialogText)
     end
 
     for _, blocked in ipairs(CONFIG.blocklist) do
-        if blocked ~= "" and containsWholeWord(dialogText, blocked) then
+        -- Reply prompts often say "send this email". Keep Send as an Allow guardrail.
+        local skipForReply = buttonLabel == "Reply" and blocked:lower() == "send"
+        if blocked ~= "" and not skipForReply and containsWholeWord(dialogText, blocked) then
             return true, "blocked by keyword: " .. blocked
         end
     end
@@ -766,7 +768,7 @@ local function inspectAndApproveApp(app)
                 end
             end
             if allowed then
-                local blocked, blockReason = guardrailBlocks(dialogText)
+                local blocked, blockReason = guardrailBlocks(dialogText, match.label)
                 if blocked then
                     tripGuardrail(blockReason, dialogText)
                     return false
