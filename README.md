@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="media/allowsmith-icon.png" alt="Allowsmith icon" width="96" height="96">
+</p>
+
 # Allowsmith (Muse Auto Approver)
 
 **macOS only.** Auto-clicks Meta Muse HITL prompts (**Allow for this task**, **Allow once**, **Allow**) so long-running tasks don’t sit waiting on you.
