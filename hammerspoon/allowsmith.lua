@@ -11,6 +11,7 @@ local CONFIG = {
         "Allow for this task",
         "Allow once",
         "Allow",
+        "Reply",
     },
 
     -- Only Meta Muse (bundle) — not Cursor "Muse Accept" helpers
@@ -106,6 +107,8 @@ local CONFIG = {
     guardrailsDefault = true,
     -- Browser Muse approvals stay off until the user turns the toggle on.
     browserApprovalsDefault = false,
+    -- Reply prompts stay off until the user turns the toggle on.
+    replyApprovalsDefault = false,
 
     -- Phrases that mark a prompt as computer-use / computer-control
     computerUseKeywords = {
@@ -145,6 +148,7 @@ local state = {
     otherApprovals = CONFIG.otherApprovalsDefault,
     guardrails    = CONFIG.guardrailsDefault,
     browserApprovals = CONFIG.browserApprovalsDefault,
+    replyApprovals = CONFIG.replyApprovalsDefault,
     recentClicks  = {},
     -- Per-label enable flags (menu toggles)
     enabledButtons = {},
@@ -229,12 +233,26 @@ local function normalizeLabel(s)
     return (s:gsub("%s+", " "):match("^%s*(.-)%s*$") or "")
 end
 
+local function labelsMatch(candidate, label)
+    candidate = normalizeLabel(candidate)
+    label = normalizeLabel(label)
+    if candidate == label then return true end
+    -- Muse sometimes uses a curly apostrophe in Don't reply.
+    local plainCandidate = candidate:gsub("’", "'"):gsub("‘", "'")
+    local plainLabel = label:gsub("’", "'"):gsub("‘", "'")
+    return plainCandidate == plainLabel
+end
+
 local function getPriorityIndex(...)
     for idx, label in ipairs(CONFIG.buttonPriority) do
-        if state.enabledButtons[label] ~= false then
+        local enabled = state.enabledButtons[label] ~= false
+        if label == "Reply" then
+            enabled = state.replyApprovals
+        end
+        if enabled then
             for i = 1, select("#", ...) do
                 local candidate = normalizeLabel(select(i, ...))
-                if candidate == label then
+                if labelsMatch(candidate, label) then
                     return idx, label
                 end
             end
@@ -257,6 +275,7 @@ local function loadPrefs()
     if type(data.otherApprovals) == "boolean" then state.otherApprovals = data.otherApprovals end
     if type(data.guardrails) == "boolean" then state.guardrails = data.guardrails end
     if type(data.browserApprovals) == "boolean" then state.browserApprovals = data.browserApprovals end
+    if type(data.replyApprovals) == "boolean" then state.replyApprovals = data.replyApprovals end
     if type(data.enabledButtons) == "table" then
         for _, label in ipairs(CONFIG.buttonPriority) do
             if type(data.enabledButtons[label]) == "boolean" then
@@ -274,6 +293,7 @@ local function savePrefs()
         otherApprovals = state.otherApprovals,
         guardrails = state.guardrails,
         browserApprovals = state.browserApprovals,
+        replyApprovals = state.replyApprovals,
         enabledButtons = state.enabledButtons,
     }
     local ok, encoded = pcall(hs.json.encode, payload, true)
@@ -574,6 +594,38 @@ local function hasNearbyDeny(buttonElem)
     return false
 end
 
+local function hasNearbyDontReply(buttonElem)
+    local node = buttonElem
+    for _ = 1, 4 do
+        local parent = safeAttr(node, "AXParent")
+        if not parent then return false end
+        local role = safeAttr(parent, "AXRole") or ""
+        if role == "AXWindow" or role == "AXApplication" or role == "AXWebArea" or role == "AXScrollArea" then
+            return false
+        end
+        local queue = { parent }
+        local head, visited = 1, 0
+        while head <= #queue and visited < 40 do
+            local elem = queue[head]
+            head = head + 1
+            visited = visited + 1
+            if safeAttr(elem, "AXRole") == "AXButton" or safeAttr(elem, "AXRole") == "AXLink" then
+                for _, lab in ipairs(buttonLabels(elem)) do
+                    if labelsMatch(lab, "Don't reply") then
+                        return true
+                    end
+                end
+            end
+            local children = safeAttr(elem, "AXChildren") or {}
+            for _, child in ipairs(children) do
+                table.insert(queue, child)
+            end
+        end
+        node = parent
+    end
+    return false
+end
+
 local function looksLikeBrowserPrompt(dialogText)
     local lower = (dialogText or ""):lower()
     return lower:find("allow ", 1, true) ~= nil
@@ -634,6 +686,9 @@ local function findApprovalButton(rootElem, maxDepth, maxNodes)
             if enabled ~= false then
                 local labels = buttonLabels(elem)
                 local prio, matchedLabel = getPriorityIndex(table.unpack(labels))
+                if matchedLabel == "Reply" and not hasNearbyDontReply(elem) then
+                    prio = nil
+                end
                 if prio and (not bestMatch or prio < bestMatch.priority) then
                     bestMatch = {
                         elem     = elem,
@@ -695,7 +750,15 @@ local function inspectAndApproveApp(app)
             local dialogText = localDialogText(match.elem)
             local catOk, catInfo = categoryAllows(dialogText)
             local allowed, reason = catOk, catInfo
-            if allowed and browser then
+            if match.label == "Reply" then
+                if not state.replyApprovals then
+                    allowed, reason = false, "reply prompts disabled"
+                elseif not hasNearbyDontReply(match.elem) then
+                    allowed, reason = false, "reply prompt missing Don't reply"
+                else
+                    allowed, reason, catInfo = true, nil, "reply"
+                end
+            elseif allowed and browser then
                 if not hasNearbyDeny(match.elem) then
                     allowed, reason = false, "browser prompt missing Deny"
                 elseif not looksLikeBrowserPrompt(dialogText) then
@@ -938,6 +1001,15 @@ local function toggleBrowserApprovals()
     )
 end
 
+local function toggleReplyApprovals()
+    state.replyApprovals = not state.replyApprovals
+    savePrefs()
+    hs.alert.show(
+        state.replyApprovals and "Reply prompts: ON" or "Reply prompts: OFF",
+        1.2
+    )
+end
+
 local function buildMenu()
     local items = {
         {
@@ -960,6 +1032,11 @@ local function buildMenu()
             checked = state.browserApprovals,
             fn = toggleBrowserApprovals,
         },
+        {
+            title = "Reply prompts",
+            checked = state.replyApprovals,
+            fn = toggleReplyApprovals,
+        },
         { title = "-" },
         { title = "Approval kinds:", disabled = true },
         {
@@ -977,11 +1054,13 @@ local function buildMenu()
     }
 
     for _, label in ipairs(CONFIG.buttonPriority) do
-        table.insert(items, {
-            title = label,
-            checked = state.enabledButtons[label] ~= false,
-            fn = function() toggleButton(label) end,
-        })
+        if label ~= "Reply" then
+            table.insert(items, {
+                title = label,
+                checked = state.enabledButtons[label] ~= false,
+                fn = function() toggleButton(label) end,
+            })
+        end
     end
 
     table.insert(items, { title = "-" })

@@ -58,13 +58,14 @@ For 24/7: Hammerspoon → Preferences → **Launch Hammerspoon at login**.
 | **Notify on click** | Brief on-screen alert when a button is pressed |
 | **Guardrails** | Pause on risky prompts and approval loops. Turn off for fully autonomous approvals |
 | **Browser Muse** | Also approve prompts in `muse.ai` browser windows, including separate profiles |
+| **Reply prompts** | Click **Reply** only when **Don't reply** is beside it. Leave off to keep message replies manual |
 | **Computer use** | Auto-accept computer-control / computer-use prompts |
 | **Other approvals** | Auto-accept everything else (connectors, web, files, …) |
 | **Allow for this task** / **Allow once** / **Allow** | Fine-grained button-label filter |
 | **Debug: Dump Muse Buttons…** | List Muse AX labels if Meta renames UI |
 | **Open prefs file…** | Edit saved toggles (`allowsmith.json`) |
 
-Defaults: Guardrails on, Browser Muse off, both approval kinds on, all button labels on. Turn **Browser Muse** on to watch every visible `muse.ai` window in Edge, Chrome, Safari, and other supported browsers. Turn **Guardrails** off if you want Muse to run fully autonomous. Turn **Other approvals** off if you only want computer-use clicks (or the reverse). Prefs persist across reloads.
+Defaults: Guardrails on, Browser Muse off, Reply prompts off, both approval kinds on, all button labels on. Turn **Browser Muse** on to watch every visible `muse.ai` window in Edge, Chrome, Safari, and other supported browsers. Turn **Reply prompts** on to auto-click **Reply** when Muse asks whether to reply to a person. Turn **Guardrails** off if you want Muse to run fully autonomous. Turn **Other approvals** off if you only want computer-use clicks (or the reverse). Prefs persist across reloads.
 
 Menu bar states: **ON** means approvals with Guardrails, **AUTO** means fully autonomous approvals, **OFF** means paused.
 
@@ -76,6 +77,7 @@ Classification uses nearby prompt text (phrases like “computer use”, “comp
 
 - Targets the Meta Muse app (bundle `com.meta.endo`)
 - **Browser Muse** is off by default. When on, Allowsmith watches `muse.ai` windows and clicks **Allow** only when a nearby **Deny** button and Muse prompt text are present
+- **Reply prompts** is off by default. When on, Allowsmith clicks **Reply** only when **Don't reply** is in the same prompt. Other **Reply** buttons in the chat are left alone
 - Keep each Muse browser session in its own visible window. A background tab may stay hidden until that tab is selected
 - **Guardrails** are on by default and apply to **Allow for this task**, **Allow once**, and **Allow**
 - Guardrails scan the local prompt text for risky words and phrases such as `Delete`, `Purchase`, `Send`, `Password`, `Terminal`, and `sudo`
@@ -95,7 +97,7 @@ Hammerspoon polls Muse’s Accessibility tree ~3×/sec and calls `AXPress` (no c
 ## Troubleshooting
 
 **Skipped / not clicking**  
-Menu → **Debug: Dump Muse Buttons…** while the dialog is open. Confirm the label matches exactly. If the menu bar shows **Allowsmith: OFF** after a Guardrails pause, dismiss that Muse prompt and turn Allowsmith back on. For browser prompts, turn **Browser Muse** on and keep the `muse.ai` window visible.
+Menu → **Debug: Dump Muse Buttons…** while the dialog is open. Confirm the label matches exactly. If the menu bar shows **Allowsmith: OFF** after a Guardrails pause, dismiss that Muse prompt and turn Allowsmith back on. For browser prompts, turn **Browser Muse** on and keep the `muse.ai` window visible. For reply prompts, turn **Reply prompts** on.
 
 **Menu bar missing Allowsmith: ON**  
 Reload Hammerspoon config; confirm `require("allowsmith")` is in `~/.hammerspoon/init.lua`. **Allowsmith: AUTO** is expected when Guardrails are off.
