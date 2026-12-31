@@ -1,6 +1,6 @@
 # Allowsmith (Muse Auto Approver)
 
-**macOS only.** Auto-clicks Meta Muse HITL prompts (**Allow for this task**, **Allow once**, **Allow**) so long-running tasks don’t sit waiting on you.
+**macOS only.** Auto-clicks Meta Muse HITL prompts (**Allow all once**, **Allow for this task**, **Allow once**, **Allow**) so long-running tasks don’t sit waiting on you.
 
 Uses [Hammerspoon](https://www.hammerspoon.org/) + macOS Accessibility. Not affiliated with Meta.
 
@@ -61,7 +61,7 @@ For 24/7: Hammerspoon → Preferences → **Launch Hammerspoon at login**.
 | **Reply prompts** | Click **Reply** only when **Don't reply** is beside it. Leave off to keep message replies manual |
 | **Computer use** | Auto-accept computer-control / computer-use prompts |
 | **Other approvals** | Auto-accept everything else (connectors, web, files, …) |
-| **Allow for this task** / **Allow once** / **Allow** | Fine-grained button-label filter |
+| **Allow all once** / **Allow for this task** / **Allow once** / **Allow** | Fine-grained button-label filter |
 | **Debug: Dump Muse Buttons…** | List Muse AX labels if Meta renames UI |
 | **Open prefs file…** | Edit saved toggles (`allowsmith.json`) |
 
@@ -79,7 +79,7 @@ Classification uses nearby prompt text (phrases like “computer use”, “comp
 - **Browser Muse** is off by default. When on, Allowsmith watches `muse.ai` windows and clicks **Allow** only when a nearby **Deny** button and Muse prompt text are present
 - **Reply prompts** is off by default. When on, Allowsmith clicks **Reply** only when **Don't reply** is in the same prompt. Other **Reply** buttons in the chat are left alone
 - Keep each Muse browser session in its own visible window. A background tab may stay hidden until that tab is selected
-- **Guardrails** are on by default and apply to **Allow for this task**, **Allow once**, and **Allow**
+- **Guardrails** are on by default and apply to **Allow all once**, **Allow for this task**, **Allow once**, and **Allow**
 - Guardrails scan the local prompt text for risky words and phrases such as `Delete`, `Purchase`, `Send`, `Password`, `Terminal`, and `sudo`
 - Reply prompts still use Guardrails, except the **Send** keyword. Reply and email prompts often say send, and that wording should not pause **Reply**
 - Guardrails also pause Allowsmith after 8 approvals in 10 seconds, or if the same prompt is approved 3 times within 30 seconds
@@ -98,7 +98,7 @@ Hammerspoon polls Muse’s Accessibility tree ~3×/sec and calls `AXPress` (no c
 ## Troubleshooting
 
 **Skipped / not clicking**  
-Menu → **Debug: Dump Muse Buttons…** while the dialog is open. Confirm the label matches exactly. If the menu bar shows **Allowsmith: OFF** after a Guardrails pause, dismiss that Muse prompt and turn Allowsmith back on. For browser prompts, turn **Browser Muse** on and keep the `muse.ai` window visible. For reply prompts, turn **Reply prompts** on.
+Menu → **Debug: Dump Muse Buttons…** while the dialog is open. Confirm the label matches exactly. Stacked prompts use **Allow all once** at the bottom. If the menu bar shows **Allowsmith: OFF** after a Guardrails pause, dismiss that Muse prompt and turn Allowsmith back on. For browser prompts, turn **Browser Muse** on and keep the `muse.ai` window visible. For reply prompts, turn **Reply prompts** on.
 
 **Menu bar missing Allowsmith: ON**  
 Reload Hammerspoon config; confirm `require("allowsmith")` is in `~/.hammerspoon/init.lua`. **Allowsmith: AUTO** is expected when Guardrails are off.

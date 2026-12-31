@@ -8,6 +8,7 @@
 local CONFIG = {
     -- Priority order for approval buttons (first match wins)
     buttonPriority = {
+        "Allow all once",
         "Allow for this task",
         "Allow once",
         "Allow",
@@ -43,8 +44,8 @@ local CONFIG = {
     -- Polling & debounce
     pollIntervalSeconds = 0.35,
     cooldownSeconds     = 0.8,
-    maxTraversalDepth   = 18,
-    maxNodesPerWindow   = 1200,
+    maxTraversalDepth   = 28,
+    maxNodesPerWindow   = 2500,
     -- Browser pages nest the prompt deeper than the Mac app.
     browserMaxTraversalDepth = 28,
     browserMaxNodesPerWindow = 2500,
@@ -240,7 +241,15 @@ local function labelsMatch(candidate, label)
     -- Muse sometimes uses a curly apostrophe in Don't reply.
     local plainCandidate = candidate:gsub("’", "'"):gsub("‘", "'")
     local plainLabel = label:gsub("’", "'"):gsub("‘", "'")
-    return plainCandidate == plainLabel
+    if plainCandidate == plainLabel then return true end
+    -- Split buttons can append a chevron or other non-word suffix.
+    if plainCandidate:sub(1, #plainLabel) == plainLabel then
+        local rest = plainCandidate:sub(#plainLabel + 1)
+        if rest ~= "" and not rest:match("[%w]") then
+            return true
+        end
+    end
+    return false
 end
 
 local function getPriorityIndex(...)
@@ -683,7 +692,7 @@ local function findApprovalButton(rootElem, maxDepth, maxNodes)
         local depth = current.depth
         local role = safeAttr(elem, "AXRole")
 
-        if role == "AXButton" or role == "AXLink" or role == "AXCheckBox" then
+        if role == "AXButton" or role == "AXLink" or role == "AXCheckBox" or role == "AXPopUpButton" or role == "AXMenuButton" then
             local enabled = safeAttr(elem, "AXEnabled")
             if enabled ~= false then
                 local labels = buttonLabels(elem)
@@ -895,7 +904,7 @@ function debugDumpMuseButtons()
                         head = head + 1
                         count = count + 1
                         local role = safeAttr(curr.elem, "AXRole")
-                        if role == "AXButton" or role == "AXLink" then
+                        if role == "AXButton" or role == "AXLink" or role == "AXPopUpButton" or role == "AXMenuButton" then
                             local labels = buttonLabels(curr.elem)
                             hs.printf("    [%s] labels=%s", role, hs.inspect(labels))
                         end
